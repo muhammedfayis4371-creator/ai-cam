@@ -1,0 +1,370 @@
+import type { DetectionZone, NormBox, TrackedPerson } from '../types/security';
+
+export interface RenderBoxRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Computes normalized 0..1 box mapped onto a target canvas using object-cover geometry,
+ * matching CSS `object-cover` video rendering without distortion.
+ */
+export function mapNormBoxToCoverRect(
+  normBox: NormBox,
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+  mirrored = false,
+): RenderBoxRect {
+  if (!srcWidth || !srcHeight || !dstWidth || !dstHeight) {
+    return {
+      x: normBox.x * dstWidth,
+      y: normBox.y * dstHeight,
+      width: normBox.width * dstWidth,
+      height: normBox.height * dstHeight,
+    };
+  }
+
+  const srcAspect = srcWidth / srcHeight;
+  const dstAspect = dstWidth / dstHeight;
+
+  let drawW = dstWidth;
+  let drawH = dstHeight;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (srcAspect > dstAspect) {
+    drawH = dstHeight;
+    drawW = dstHeight * srcAspect;
+    offsetX = (dstWidth - drawW) * 0.5;
+  } else {
+    drawW = dstWidth;
+    drawH = dstWidth / srcAspect;
+    offsetY = (dstHeight - drawH) * 0.5;
+  }
+
+  const rawX = mirrored
+    ? 1 - (normBox.x + normBox.width)
+    : normBox.x;
+
+  return {
+    x: offsetX + rawX * drawW,
+    y: offsetY + normBox.y * drawH,
+    width: normBox.width * drawW,
+    height: normBox.height * drawH,
+  };
+}
+
+export function drawCornerBrackets(
+  ctx: CanvasRenderingContext2D,
+  rect: RenderBoxRect,
+  color: string,
+  lineWidth: number,
+  bracketLen: number,
+): void {
+  const { x, y, width, height } = rect;
+  const len = Math.min(bracketLen, width * 0.32, height * 0.32);
+
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.lineCap = 'square';
+
+  ctx.beginPath();
+  // Top-left
+  ctx.moveTo(x, y + len);
+  ctx.lineTo(x, y);
+  ctx.lineTo(x + len, y);
+  // Top-right
+  ctx.moveTo(x + width - len, y);
+  ctx.lineTo(x + width, y);
+  ctx.lineTo(x + width, y + len);
+  // Bottom-right
+  ctx.moveTo(x + width, y + height - len);
+  ctx.lineTo(x + width, y + height);
+  ctx.lineTo(x + width - len, y + height);
+  // Bottom-left
+  ctx.moveTo(x + len, y + height);
+  ctx.lineTo(x, y + height);
+  ctx.lineTo(x, y + height - len);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawPersonOverlay(
+  ctx: CanvasRenderingContext2D,
+  rect: RenderBoxRect,
+  options: {
+    alerted: boolean;
+    label: string;
+    confidence?: number;
+    inZone?: boolean;
+    pulsePhase?: number;
+  },
+): void {
+  const { alerted, label, confidence, inZone = true, pulsePhase = 0 } = options;
+  const { x, y, width, height } = rect;
+
+  ctx.save();
+
+  if (alerted) {
+    const pulseAlpha = 0.22 + 0.14 * Math.sin(pulsePhase * 0.01);
+    ctx.fillStyle = `rgba(239, 68, 68, ${pulseAlpha.toFixed(3)})`;
+    ctx.fillRect(x, y, width, height);
+
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 2.5;
+    ctx.shadowColor = 'rgba(239, 68, 68, 0.9)';
+    ctx.shadowBlur = 14;
+    ctx.strokeRect(x, y, width, height);
+    ctx.shadowBlur = 0;
+
+    drawCornerBrackets(ctx, rect, '#fca5a5', 4, 20);
+
+    // Floating high-contrast tag above head
+    const tagText = `⚠️ ALERT: ${label.toUpperCase()}`;
+    ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const textMetrics = ctx.measureText(tagText);
+    const padX = 10;
+    const tagW = Math.min(ctx.canvas.width - 16, textMetrics.width + padX * 2);
+    const tagH = 26;
+    const tagX = Math.max(8, Math.min(x, ctx.canvas.width - tagW - 8));
+    const tagY = Math.max(8, y - tagH - 8);
+
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.roundRect(tagX, tagY, tagW, tagH, 6);
+    ctx.fill();
+
+    ctx.strokeStyle = '#fecaca';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tagText, tagX + padX, tagY + tagH / 2, tagW - padX * 2);
+  } else {
+    const stroke = inZone ? 'rgba(34, 211, 238, 0.9)' : 'rgba(148, 163, 184, 0.45)';
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.75;
+    ctx.strokeRect(x, y, width, height);
+
+    if (inZone) {
+      drawCornerBrackets(ctx, rect, '#67e8f9', 2.5, 12);
+    }
+
+    const pct =
+      typeof confidence === 'number' ? ` ${Math.round(confidence * 100)}%` : '';
+    const pillText = `${label}${pct}`;
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const textMetrics = ctx.measureText(pillText);
+    const padX = 7;
+    const tagW = textMetrics.width + padX * 2;
+    const tagH = 20;
+    const tagX = Math.max(4, Math.min(x, ctx.canvas.width - tagW - 4));
+    const tagY = Math.max(4, y - tagH - 4);
+
+    ctx.fillStyle = inZone
+      ? 'rgba(8, 51, 68, 0.86)'
+      : 'rgba(15, 23, 42, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(tagX, tagY, tagW, tagH, 4);
+    ctx.fill();
+
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = inZone ? '#a5f3fc' : '#94a3b8';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pillText, tagX + padX, tagY + tagH / 2);
+  }
+
+  ctx.restore();
+}
+
+export function drawDetectionZoneOverlay(
+  ctx: CanvasRenderingContext2D,
+  zone: DetectionZone,
+  width: number,
+  height: number,
+  alertActive: boolean,
+): void {
+  if (!zone.enabled) return;
+
+  const zx = zone.x * width;
+  const zy = zone.y * height;
+  const zw = zone.width * width;
+  const zh = zone.height * height;
+
+  ctx.save();
+  // Dim outside area subtly
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
+  ctx.beginPath();
+  ctx.rect(0, 0, width, height);
+  ctx.rect(zx, zy, zw, zh);
+  ctx.fill('evenodd');
+
+  ctx.strokeStyle = alertActive
+    ? 'rgba(239, 68, 68, 0.9)'
+    : 'rgba(34, 211, 238, 0.75)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([8, 6]);
+  ctx.strokeRect(zx, zy, zw, zh);
+  ctx.setLineDash([]);
+
+  drawCornerBrackets(
+    ctx,
+    { x: zx, y: zy, width: zw, height: zh },
+    alertActive ? '#ef4444' : '#22d3ee',
+    3,
+    18,
+  );
+
+  ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  const label = 'ACTIVE ZONE';
+  const tw = ctx.measureText(label).width;
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+  ctx.fillRect(zx + 6, Math.max(4, zy - 18), tw + 10, 16);
+  ctx.fillStyle = alertActive ? '#fca5a5' : '#67e8f9';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, zx + 11, Math.max(12, zy - 10));
+  ctx.restore();
+}
+
+export function drawFallbackBackdrop(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeMs: number,
+  statusText: string,
+): void {
+  ctx.save();
+  const grad = ctx.createLinearGradient(0, 0, 0, height);
+  grad.addColorStop(0, '#020617');
+  grad.addColorStop(0.5, '#0f172a');
+  grad.addColorStop(1, '#020617');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle tactical grid
+  ctx.strokeStyle = 'rgba(30, 41, 59, 0.65)';
+  ctx.lineWidth = 1;
+  const step = 36;
+  for (let gx = 0; gx < width; gx += step) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 0);
+    ctx.lineTo(gx, height);
+    ctx.stroke();
+  }
+  for (let gy = 0; gy < height; gy += step) {
+    ctx.beginPath();
+    ctx.moveTo(0, gy);
+    ctx.lineTo(width, gy);
+    ctx.stroke();
+  }
+
+  // Animated radar sweep line
+  const sweepY = ((timeMs * 0.08) % (height + 80)) - 40;
+  const sweepGrad = ctx.createLinearGradient(0, sweepY - 30, 0, sweepY + 30);
+  sweepGrad.addColorStop(0, 'rgba(34, 211, 238, 0)');
+  sweepGrad.addColorStop(0.5, 'rgba(34, 211, 238, 0.14)');
+  sweepGrad.addColorStop(1, 'rgba(34, 211, 238, 0)');
+  ctx.fillStyle = sweepGrad;
+  ctx.fillRect(0, sweepY - 30, width, 60);
+
+  // Center reticle
+  const cx = width * 0.5;
+  const cy = height * 0.48;
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 44, 0, Math.PI * 2);
+  ctx.moveTo(cx - 58, cy);
+  ctx.lineTo(cx - 24, cy);
+  ctx.moveTo(cx + 24, cy);
+  ctx.lineTo(cx + 58, cy);
+  ctx.moveTo(cx, cy - 58);
+  ctx.lineTo(cx, cy - 24);
+  ctx.moveTo(cx, cy + 24);
+  ctx.lineTo(cx, cy + 58);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+  ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(statusText, cx, cy + 72);
+  ctx.restore();
+}
+
+export function drawSimulatedPersonSilhouette(
+  ctx: CanvasRenderingContext2D,
+  rect: RenderBoxRect,
+): void {
+  const { x, y, width, height } = rect;
+  const cx = x + width * 0.5;
+  ctx.save();
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+  ctx.strokeStyle = 'rgba(248, 113, 113, 0.55)';
+  ctx.lineWidth = 1.5;
+
+  // Head
+  const headR = Math.min(width, height) * 0.13;
+  ctx.beginPath();
+  ctx.arc(cx, y + height * 0.18, headR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Torso & extended arm gesture
+  ctx.beginPath();
+  ctx.roundRect(
+    cx - width * 0.24,
+    y + height * 0.32,
+    width * 0.48,
+    height * 0.42,
+    12,
+  );
+  ctx.fill();
+  ctx.stroke();
+
+  // Extended arm ("handing over" gesture silhouette)
+  ctx.beginPath();
+  ctx.moveTo(cx + width * 0.2, y + height * 0.4);
+  ctx.lineTo(cx + width * 0.46, y + height * 0.46);
+  ctx.lineWidth = 8;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawTracksOnContext(
+  ctx: CanvasRenderingContext2D,
+  tracks: TrackedPerson[],
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+  mirrored: boolean,
+  pulsePhase: number,
+): void {
+  for (const person of tracks) {
+    const rect = mapNormBoxToCoverRect(
+      person.normBox,
+      srcWidth,
+      srcHeight,
+      dstWidth,
+      dstHeight,
+      mirrored,
+    );
+    drawPersonOverlay(ctx, rect, {
+      alerted: person.isAlerted,
+      label: person.isAlerted ? person.alertLabel || 'ALERT' : 'Person',
+      confidence: person.score,
+      inZone: person.inZone,
+      pulsePhase,
+    });
+  }
+}

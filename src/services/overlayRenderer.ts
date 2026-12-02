@@ -1,4 +1,9 @@
-import type { DetectionZone, NormBox, TrackedPerson } from '../types/security';
+import type {
+  DetectionZone,
+  MotionAnalysis,
+  NormBox,
+  TrackedPerson,
+} from '../types/security';
 
 export interface RenderBoxRect {
   x: number;
@@ -7,25 +12,17 @@ export interface RenderBoxRect {
   height: number;
 }
 
-/**
- * Computes normalized 0..1 box mapped onto a target canvas using object-cover geometry,
- * matching CSS `object-cover` video rendering without distortion.
- */
-export function mapNormBoxToCoverRect(
-  normBox: NormBox,
+export type MediaFitMode = 'cover' | 'contain';
+
+function computeMediaTransform(
   srcWidth: number,
   srcHeight: number,
   dstWidth: number,
   dstHeight: number,
-  mirrored = false,
-): RenderBoxRect {
+  fitMode: MediaFitMode,
+) {
   if (!srcWidth || !srcHeight || !dstWidth || !dstHeight) {
-    return {
-      x: normBox.x * dstWidth,
-      y: normBox.y * dstHeight,
-      width: normBox.width * dstWidth,
-      height: normBox.height * dstHeight,
-    };
+    return { drawW: dstWidth, drawH: dstHeight, offsetX: 0, offsetY: 0 };
   }
 
   const srcAspect = srcWidth / srcHeight;
@@ -36,19 +33,67 @@ export function mapNormBoxToCoverRect(
   let offsetX = 0;
   let offsetY = 0;
 
-  if (srcAspect > dstAspect) {
-    drawH = dstHeight;
-    drawW = dstHeight * srcAspect;
-    offsetX = (dstWidth - drawW) * 0.5;
-  } else {
+  const useWidthFit =
+    fitMode === 'cover' ? srcAspect <= dstAspect : srcAspect > dstAspect;
+
+  if (useWidthFit) {
     drawW = dstWidth;
     drawH = dstWidth / srcAspect;
     offsetY = (dstHeight - drawH) * 0.5;
+  } else {
+    drawH = dstHeight;
+    drawW = dstHeight * srcAspect;
+    offsetX = (dstWidth - drawW) * 0.5;
   }
 
-  const rawX = mirrored
-    ? 1 - (normBox.x + normBox.width)
-    : normBox.x;
+  return { drawW, drawH, offsetX, offsetY };
+}
+
+export function mapNormPointToCanvas(
+  nx: number,
+  ny: number,
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+  mirrored = false,
+  fitMode: MediaFitMode = 'cover',
+): { x: number; y: number } {
+  const { drawW, drawH, offsetX, offsetY } = computeMediaTransform(
+    srcWidth,
+    srcHeight,
+    dstWidth,
+    dstHeight,
+    fitMode,
+  );
+  const px = mirrored ? 1 - nx : nx;
+  return {
+    x: offsetX + px * drawW,
+    y: offsetY + ny * drawH,
+  };
+}
+
+/**
+ * Computes normalized 0..1 box mapped onto a target canvas using object-cover or object-contain geometry.
+ */
+export function mapNormBoxToCoverRect(
+  normBox: NormBox,
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+  mirrored = false,
+  fitMode: MediaFitMode = 'cover',
+): RenderBoxRect {
+  const { drawW, drawH, offsetX, offsetY } = computeMediaTransform(
+    srcWidth,
+    srcHeight,
+    dstWidth,
+    dstHeight,
+    fitMode,
+  );
+
+  const rawX = mirrored ? 1 - (normBox.x + normBox.width) : normBox.x;
 
   return {
     x: offsetX + rawX * drawW,
@@ -74,23 +119,152 @@ export function drawCornerBrackets(
   ctx.lineCap = 'square';
 
   ctx.beginPath();
-  // Top-left
   ctx.moveTo(x, y + len);
   ctx.lineTo(x, y);
   ctx.lineTo(x + len, y);
-  // Top-right
+
   ctx.moveTo(x + width - len, y);
   ctx.lineTo(x + width, y);
   ctx.lineTo(x + width, y + len);
-  // Bottom-right
+
   ctx.moveTo(x + width, y + height - len);
   ctx.lineTo(x + width, y + height);
   ctx.lineTo(x + width - len, y + height);
-  // Bottom-left
+
   ctx.moveTo(x + len, y + height);
   ctx.lineTo(x, y + height);
   ctx.lineTo(x, y + height - len);
   ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Draws glowing contour & perimeter highlight lines around detected human movement.
+ */
+export function drawMotionHighlightLines(
+  ctx: CanvasRenderingContext2D,
+  motion: MotionAnalysis,
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+  mirrored: boolean,
+  fitMode: MediaFitMode,
+  alerted: boolean,
+): void {
+  if (motion.segments.length === 0) return;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  for (const seg of motion.segments) {
+    const p1 = mapNormPointToCanvas(
+      seg.x1,
+      seg.y1,
+      srcWidth,
+      srcHeight,
+      dstWidth,
+      dstHeight,
+      mirrored,
+      fitMode,
+    );
+    const p2 = mapNormPointToCanvas(
+      seg.x2,
+      seg.y2,
+      srcWidth,
+      srcHeight,
+      dstWidth,
+      dstHeight,
+      mirrored,
+      fitMode,
+    );
+
+    const alpha = Math.min(0.95, 0.38 + seg.intensity * 0.62);
+    if (alerted || seg.intensity > 0.72) {
+      ctx.strokeStyle = `rgba(239, 68, 68, ${alpha.toFixed(2)})`;
+      ctx.shadowColor = 'rgba(239, 68, 68, 0.85)';
+      ctx.shadowBlur = 8;
+      ctx.lineWidth = 2.4;
+    } else if (seg.intensity > 0.45) {
+      ctx.strokeStyle = `rgba(250, 204, 21, ${alpha.toFixed(2)})`;
+      ctx.shadowColor = 'rgba(250, 204, 21, 0.65)';
+      ctx.shadowBlur = 6;
+      ctx.lineWidth = 2;
+    } else {
+      ctx.strokeStyle = `rgba(34, 211, 238, ${alpha.toFixed(2)})`;
+      ctx.shadowColor = 'rgba(34, 211, 238, 0.55)';
+      ctx.shadowBlur = 5;
+      ctx.lineWidth = 1.6;
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+export function drawPersonMovementTrail(
+  ctx: CanvasRenderingContext2D,
+  person: TrackedPerson,
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+  mirrored: boolean,
+  fitMode: MediaFitMode,
+): void {
+  if (person.trail.length < 2) return;
+
+  ctx.save();
+  const points = person.trail.map((pt) =>
+    mapNormPointToCanvas(
+      pt.x,
+      pt.y,
+      srcWidth,
+      srcHeight,
+      dstWidth,
+      dstHeight,
+      mirrored,
+      fitMode,
+    ),
+  );
+
+  // Draw glowing segmented trail lines fading from oldest to newest
+  for (let i = 1; i < points.length; i++) {
+    const progress = i / (points.length - 1);
+    ctx.strokeStyle = person.isAlerted
+      ? `rgba(248, 113, 113, ${(0.25 + progress * 0.75).toFixed(2)})`
+      : `rgba(34, 211, 238, ${(0.2 + progress * 0.75).toFixed(2)})`;
+    ctx.lineWidth = 1.5 + progress * 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(points[i - 1].x, points[i - 1].y);
+    ctx.lineTo(points[i].x, points[i].y);
+    ctx.stroke();
+  }
+
+  // Draw forward velocity vector line from latest centroid
+  const last = points[points.length - 1];
+  const prev = points[points.length - 2];
+  const vx = (last.x - prev.x) * 2.2;
+  const vy = (last.y - prev.y) * 2.2;
+  if (Math.hypot(vx, vy) > 4) {
+    ctx.strokeStyle = person.isAlerted ? '#fca5a5' : '#67e8f9';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(last.x, last.y);
+    ctx.lineTo(last.x + vx, last.y + vy);
+    ctx.stroke();
+
+    ctx.fillStyle = person.isAlerted ? '#ef4444' : '#22d3ee';
+    ctx.beginPath();
+    ctx.arc(last.x + vx, last.y + vy, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   ctx.restore();
 }
 
@@ -103,9 +277,17 @@ export function drawPersonOverlay(
     confidence?: number;
     inZone?: boolean;
     pulsePhase?: number;
+    localMotion?: number;
   },
 ): void {
-  const { alerted, label, confidence, inZone = true, pulsePhase = 0 } = options;
+  const {
+    alerted,
+    label,
+    confidence,
+    inZone = true,
+    pulsePhase = 0,
+    localMotion = 0,
+  } = options;
   const { x, y, width, height } = rect;
 
   ctx.save();
@@ -124,7 +306,6 @@ export function drawPersonOverlay(
 
     drawCornerBrackets(ctx, rect, '#fca5a5', 4, 20);
 
-    // Floating high-contrast tag above head
     const tagText = `⚠️ ALERT: ${label.toUpperCase()}`;
     ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, monospace';
     const textMetrics = ctx.measureText(tagText);
@@ -147,18 +328,30 @@ export function drawPersonOverlay(
     ctx.textBaseline = 'middle';
     ctx.fillText(tagText, tagX + padX, tagY + tagH / 2, tagW - padX * 2);
   } else {
-    const stroke = inZone ? 'rgba(34, 211, 238, 0.9)' : 'rgba(148, 163, 184, 0.45)';
+    const movingHighlight = localMotion > 0.25;
+    const stroke = !inZone
+      ? 'rgba(148, 163, 184, 0.45)'
+      : movingHighlight
+        ? 'rgba(250, 204, 21, 0.95)'
+        : 'rgba(34, 211, 238, 0.9)';
     ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1.75;
+    ctx.lineWidth = movingHighlight ? 2.2 : 1.75;
     ctx.strokeRect(x, y, width, height);
 
     if (inZone) {
-      drawCornerBrackets(ctx, rect, '#67e8f9', 2.5, 12);
+      drawCornerBrackets(
+        ctx,
+        rect,
+        movingHighlight ? '#fde047' : '#67e8f9',
+        2.5,
+        12,
+      );
     }
 
     const pct =
       typeof confidence === 'number' ? ` ${Math.round(confidence * 100)}%` : '';
-    const pillText = `${label}${pct}`;
+    const motionTag = movingHighlight ? ' • MOVING' : '';
+    const pillText = `${label}${pct}${motionTag}`;
     ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
     const textMetrics = ctx.measureText(pillText);
     const padX = 7;
@@ -168,7 +361,9 @@ export function drawPersonOverlay(
     const tagY = Math.max(4, y - tagH - 4);
 
     ctx.fillStyle = inZone
-      ? 'rgba(8, 51, 68, 0.86)'
+      ? movingHighlight
+        ? 'rgba(113, 63, 18, 0.88)'
+        : 'rgba(8, 51, 68, 0.86)'
       : 'rgba(15, 23, 42, 0.72)';
     ctx.beginPath();
     ctx.roundRect(tagX, tagY, tagW, tagH, 4);
@@ -178,7 +373,11 @@ export function drawPersonOverlay(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.fillStyle = inZone ? '#a5f3fc' : '#94a3b8';
+    ctx.fillStyle = inZone
+      ? movingHighlight
+        ? '#fef08a'
+        : '#a5f3fc'
+      : '#94a3b8';
     ctx.textBaseline = 'middle';
     ctx.fillText(pillText, tagX + padX, tagY + tagH / 2);
   }
@@ -201,7 +400,6 @@ export function drawDetectionZoneOverlay(
   const zh = zone.height * height;
 
   ctx.save();
-  // Dim outside area subtly
   ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
   ctx.beginPath();
   ctx.rect(0, 0, width, height);
@@ -250,7 +448,6 @@ export function drawFallbackBackdrop(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle tactical grid
   ctx.strokeStyle = 'rgba(30, 41, 59, 0.65)';
   ctx.lineWidth = 1;
   const step = 36;
@@ -267,7 +464,6 @@ export function drawFallbackBackdrop(
     ctx.stroke();
   }
 
-  // Animated radar sweep line
   const sweepY = ((timeMs * 0.08) % (height + 80)) - 40;
   const sweepGrad = ctx.createLinearGradient(0, sweepY - 30, 0, sweepY + 30);
   sweepGrad.addColorStop(0, 'rgba(34, 211, 238, 0)');
@@ -276,7 +472,6 @@ export function drawFallbackBackdrop(
   ctx.fillStyle = sweepGrad;
   ctx.fillRect(0, sweepY - 30, width, 60);
 
-  // Center reticle
   const cx = width * 0.5;
   const cy = height * 0.48;
   ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
@@ -311,14 +506,12 @@ export function drawSimulatedPersonSilhouette(
   ctx.strokeStyle = 'rgba(248, 113, 113, 0.55)';
   ctx.lineWidth = 1.5;
 
-  // Head
   const headR = Math.min(width, height) * 0.13;
   ctx.beginPath();
   ctx.arc(cx, y + height * 0.18, headR, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  // Torso & extended arm gesture
   ctx.beginPath();
   ctx.roundRect(
     cx - width * 0.24,
@@ -330,7 +523,6 @@ export function drawSimulatedPersonSilhouette(
   ctx.fill();
   ctx.stroke();
 
-  // Extended arm ("handing over" gesture silhouette)
   ctx.beginPath();
   ctx.moveTo(cx + width * 0.2, y + height * 0.4);
   ctx.lineTo(cx + width * 0.46, y + height * 0.46);
@@ -349,8 +541,20 @@ export function drawTracksOnContext(
   dstHeight: number,
   mirrored: boolean,
   pulsePhase: number,
+  fitMode: MediaFitMode = 'cover',
 ): void {
   for (const person of tracks) {
+    drawPersonMovementTrail(
+      ctx,
+      person,
+      srcWidth,
+      srcHeight,
+      dstWidth,
+      dstHeight,
+      mirrored,
+      fitMode,
+    );
+
     const rect = mapNormBoxToCoverRect(
       person.normBox,
       srcWidth,
@@ -358,6 +562,7 @@ export function drawTracksOnContext(
       dstWidth,
       dstHeight,
       mirrored,
+      fitMode,
     );
     drawPersonOverlay(ctx, rect, {
       alerted: person.isAlerted,
@@ -365,6 +570,7 @@ export function drawTracksOnContext(
       confidence: person.score,
       inZone: person.inZone,
       pulsePhase,
+      localMotion: person.localMotion,
     });
   }
 }

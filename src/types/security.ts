@@ -1,3 +1,9 @@
+export interface NormPoint {
+  x: number;
+  y: number;
+  t: number;
+}
+
 export interface NormBox {
   /** Normalized 0..1 left coordinate */
   x: number;
@@ -9,6 +15,22 @@ export interface NormBox {
   height: number;
 }
 
+export interface MotionSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  intensity: number;
+}
+
+export interface MotionAnalysis {
+  segments: MotionSegment[];
+  /** Overall normalized motion ratio 0..1 */
+  energy: number;
+  /** Bounding box of active motion cluster if detected */
+  motionBox: NormBox | null;
+}
+
 export interface TrackedPerson {
   id: number;
   normBox: NormBox;
@@ -18,6 +40,10 @@ export interface TrackedPerson {
   dwellMs: number;
   /** Center displacement speed in normalized viewport units/sec */
   velocity: number;
+  /** Intra-box pixel motion energy 0..1 */
+  localMotion: number;
+  /** Recent normalized center trail for trajectory highlight lines */
+  trail: NormPoint[];
   inZone: boolean;
   isAlerted: boolean;
   alertLabel?: string;
@@ -28,7 +54,12 @@ export interface DetectionZone extends NormBox {
   enabled: boolean;
 }
 
-export type AlertSource = 'gemini' | 'loitering' | 'velocity' | 'simulation';
+export type AlertSource =
+  | 'gemini'
+  | 'loitering'
+  | 'velocity'
+  | 'motion'
+  | 'simulation';
 
 export interface AlertRecord {
   id: string;
@@ -68,6 +99,8 @@ export interface ActiveAlertState {
   triggeredAt: number;
   targetBox: NormBox | null;
 }
+
+export type MediaSourceMode = 'camera' | 'video-file' | 'image-file';
 
 export type CameraStatus =
   | 'initializing'

@@ -7,12 +7,12 @@ import {
 } from './overlayRenderer';
 
 export function captureBurnedInSnapshot(params: {
-  video: HTMLVideoElement | null;
+  media: HTMLVideoElement | HTMLImageElement | null;
   mirrored: boolean;
   alert: ActiveAlertState;
   fallbackTargetBox?: NormBox | null;
 }): string {
-  const { video, mirrored, alert, fallbackTargetBox } = params;
+  const { media, mirrored, alert, fallbackTargetBox } = params;
   const width = 640;
   const height = 480;
 
@@ -23,19 +23,28 @@ export function captureBurnedInSnapshot(params: {
   if (!ctx) return '';
 
   const hasLiveVideo =
-    video !== null &&
-    video.readyState >= 2 &&
-    video.videoWidth > 0 &&
-    video.videoHeight > 0;
+    media instanceof HTMLVideoElement &&
+    media.readyState >= 2 &&
+    media.videoWidth > 0 &&
+    media.videoHeight > 0;
+
+  const hasLoadedImage =
+    media instanceof HTMLImageElement &&
+    media.complete &&
+    media.naturalWidth > 0 &&
+    media.naturalHeight > 0;
+
+  const hasMedia = hasLiveVideo || hasLoadedImage;
 
   let srcW = width;
   let srcH = height;
 
-  if (hasLiveVideo && video) {
-    srcW = video.videoWidth;
-    srcH = video.videoHeight;
+  if (hasMedia && media) {
+    srcW =
+      media instanceof HTMLVideoElement ? media.videoWidth : media.naturalWidth;
+    srcH =
+      media instanceof HTMLVideoElement ? media.videoHeight : media.naturalHeight;
 
-    // Draw video using object-cover geometry
     const srcAspect = srcW / srcH;
     const dstAspect = width / height;
     let drawW = width;
@@ -54,11 +63,11 @@ export function captureBurnedInSnapshot(params: {
     }
 
     ctx.save();
-    if (mirrored) {
+    if (mirrored && hasLiveVideo) {
       ctx.translate(width, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(video, offsetX, offsetY, drawW, drawH);
+    ctx.drawImage(media, offsetX, offsetY, drawW, drawH);
     ctx.restore();
   } else {
     drawFallbackBackdrop(
@@ -86,7 +95,7 @@ export function captureBurnedInSnapshot(params: {
     hasLiveVideo ? mirrored : false,
   );
 
-  if (!hasLiveVideo && alert.source === 'simulation') {
+  if (!hasMedia && alert.source === 'simulation') {
     drawSimulatedPersonSilhouette(ctx, rect);
   }
 
@@ -98,7 +107,6 @@ export function captureBurnedInSnapshot(params: {
     pulsePhase: 0,
   });
 
-  // Burn in tactical timestamp watermark
   const stamp = new Date(alert.triggeredAt).toLocaleString();
   const badgeText = `SENTINEL CAM • ${stamp} • ${Math.round(alert.confidence * 100)}%`;
   ctx.save();

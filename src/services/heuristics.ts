@@ -1,16 +1,25 @@
-import type { DetectionZone, NormBox, TrackedPerson } from '../types/security';
+import type {
+  DetectionZone,
+  MotionAnalysis,
+  NormBox,
+  TrackedPerson,
+} from '../types/security';
 
 export interface RawDetection {
   normBox: NormBox;
   score: number;
+  localMotion?: number;
 }
 
 export interface HeuristicTrigger {
-  kind: 'loitering' | 'velocity';
-  person: TrackedPerson;
+  kind: 'loitering' | 'velocity' | 'motion';
+  person: TrackedPerson | null;
+  box: NormBox | null;
   reason: string;
   confidence: number;
 }
+
+const MAX_TRAIL_POINTS = 18;
 
 function boxIou(a: NormBox, b: NormBox): number {
   const x1 = Math.max(a.x, b.x);
@@ -25,7 +34,7 @@ function boxIou(a: NormBox, b: NormBox): number {
   return union > 0 ? inter / union : 0;
 }
 
-function boxCenter(b: NormBox): { cx: number; cy: number } {
+export function boxCenter(b: NormBox): { cx: number; cy: number } {
   return { cx: b.x + b.width * 0.5, cy: b.y + b.height * 0.5 };
 }
 
@@ -42,7 +51,7 @@ export function isBoxInsideZone(box: NormBox, zone: DetectionZone): boolean {
 
 /**
  * Matches raw person detections to previous tracks using IoU + center proximity,
- * computing dwell time and movement velocity in normalized coordinates/sec.
+ * computing dwell time, centroid trail points, and movement velocity.
  */
 export class PersonTracker {
   private nextId = 1;
@@ -67,24 +76,31 @@ export class PersonTracker {
       for (const prev of this.tracks) {
         if (!unmatchedPrev.has(prev.id)) continue;
         const iou = boxIou(det.normBox, prev.normBox);
-        if (iou > 0.2 && iou > bestScore) {
+        if (iou > 0.18 && iou > bestScore) {
           bestScore = iou;
           bestMatch = prev;
         }
       }
 
       const inZone = isBoxInsideZone(det.normBox, zone);
+      const center = boxCenter(det.normBox);
+      const localMotion = det.localMotion ?? 0;
 
       if (bestMatch) {
         unmatchedPrev.delete(bestMatch.id);
         const dtSec = Math.max(0.05, (now - bestMatch.lastSeenAt) / 1000);
         const c1 = boxCenter(bestMatch.normBox);
-        const c2 = boxCenter(det.normBox);
-        const dist = Math.hypot(c2.cx - c1.cx, c2.cy - c1.cy);
+        const dist = Math.hypot(center.cx - c1.cx, center.cy - c1.cy);
         const instantVelocity = dist / dtSec;
-        // Exponential smoothing to avoid jitter spikes from box edge noise
-        const velocity = bestMatch.velocity * 0.55 + instantVelocity * 0.45;
-        const dwellMs = inZone ? bestMatch.dwellMs + (now - bestMatch.lastSeenAt) : 0;
+        const velocity = bestMatch.velocity * 0.5 + instantVelocity * 0.5;
+        const dwellMs = inZone
+          ? bestMatch.dwellMs + (now - bestMatch.lastSeenAt)
+          : 0;
+
+        const nextTrail = [
+          ...bestMatch.trail,
+          { x: center.cx, y: center.cy, t: now },
+        ].slice(-MAX_TRAIL_POINTS);
 
         nextTracks.push({
           id: bestMatch.id,
@@ -94,6 +110,8 @@ export class PersonTracker {
           lastSeenAt: now,
           dwellMs,
           velocity,
+          localMotion,
+          trail: nextTrail,
           inZone,
           isAlerted: false,
         });
@@ -106,6 +124,8 @@ export class PersonTracker {
           lastSeenAt: now,
           dwellMs: 0,
           velocity: 0,
+          localMotion,
+          trail: [{ x: center.cx, y: center.cy, t: now }],
           inZone,
           isAlerted: false,
         });
@@ -119,15 +139,18 @@ export class PersonTracker {
 
 export function evaluateHeuristics(
   tracks: TrackedPerson[],
+  motion: MotionAnalysis,
   options: {
     loiteringEnabled: boolean;
     loiteringSeconds: number;
     velocityEnabled: boolean;
     sensitivity: number;
+    zone: DetectionZone;
   },
 ): HeuristicTrigger | null {
-  const sensitivityFactor = 1.4 - (options.sensitivity / 100) * 0.8; // 1.32 at low sens -> 0.6 at high sens
-  const velocityThreshold = 0.42 * sensitivityFactor;
+  const sensitivityFactor = 1.35 - (options.sensitivity / 100) * 0.78;
+  const velocityThreshold = 0.24 * sensitivityFactor;
+  const localMotionThreshold = 0.48 * sensitivityFactor;
   const loiterMsThreshold = options.loiteringSeconds * 1000 * sensitivityFactor;
 
   for (const person of tracks) {
@@ -137,8 +160,19 @@ export function evaluateHeuristics(
       return {
         kind: 'velocity',
         person,
-        confidence: Math.min(0.95, 0.65 + (person.velocity - velocityThreshold)),
-        reason: `Sudden rapid movement detected (${person.velocity.toFixed(2)} u/s)`,
+        box: person.normBox,
+        confidence: Math.min(0.95, 0.68 + (person.velocity - velocityThreshold)),
+        reason: `Rapid human movement detected (${person.velocity.toFixed(2)} u/s)`,
+      };
+    }
+
+    if (options.velocityEnabled && person.localMotion >= localMotionThreshold) {
+      return {
+        kind: 'motion',
+        person,
+        box: person.normBox,
+        confidence: Math.min(0.93, 0.65 + person.localMotion * 0.3),
+        reason: `Active gesture / limb movement detected (${Math.round(person.localMotion * 100)}%)`,
       };
     }
 
@@ -147,10 +181,31 @@ export function evaluateHeuristics(
       return {
         kind: 'loitering',
         person,
-        confidence: Math.min(0.94, 0.7 + (person.dwellMs - loiterMsThreshold) / 10000),
+        box: person.normBox,
+        confidence: Math.min(
+          0.94,
+          0.7 + (person.dwellMs - loiterMsThreshold) / 10000,
+        ),
         reason: `Person lingering in monitored zone for ${dwellSec}s`,
       };
     }
+  }
+
+  // Fallback pixel-motion trigger if movement occurs before/between COCO boxes
+  const globalMotionThreshold = 0.55 * sensitivityFactor;
+  if (
+    options.velocityEnabled &&
+    motion.motionBox &&
+    motion.energy >= globalMotionThreshold &&
+    isBoxInsideZone(motion.motionBox, options.zone)
+  ) {
+    return {
+      kind: 'motion',
+      person: null,
+      box: motion.motionBox,
+      confidence: Math.min(0.9, 0.62 + motion.energy * 0.3),
+      reason: `High motion contour activity (${Math.round(motion.energy * 100)}%)`,
+    };
   }
 
   return null;

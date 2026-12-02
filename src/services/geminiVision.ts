@@ -24,13 +24,21 @@ export class VisionApiError extends Error {
  * Captures a scaled JPEG frame from an active <video> or <canvas> source.
  */
 export function captureFrameFromSource(
-  source: HTMLVideoElement | HTMLCanvasElement,
+  source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
   maxWidth = 640,
 ): CapturedFrame | null {
   const srcWidth =
-    source instanceof HTMLVideoElement ? source.videoWidth : source.width;
+    source instanceof HTMLVideoElement
+      ? source.videoWidth
+      : source instanceof HTMLImageElement
+        ? source.naturalWidth
+        : source.width;
   const srcHeight =
-    source instanceof HTMLVideoElement ? source.videoHeight : source.height;
+    source instanceof HTMLVideoElement
+      ? source.videoHeight
+      : source instanceof HTMLImageElement
+        ? source.naturalHeight
+        : source.height;
 
   if (!srcWidth || !srcHeight) return null;
 

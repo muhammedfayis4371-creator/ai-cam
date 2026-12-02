@@ -2,6 +2,7 @@ import { Eye, Sparkles, X } from 'lucide-react';
 import {
   ACTION_PRESETS,
   type CameraStatus,
+  type MediaSourceMode,
   type ModelStatus,
   type VisionStatus,
 } from '../types/security';
@@ -11,10 +12,12 @@ interface WatchForBarProps {
   onChangeWatchFor: (value: string) => void;
   isArmed: boolean;
   cameraStatus: CameraStatus;
+  sourceMode: MediaSourceMode;
   modelStatus: ModelStatus;
   visionStatus: VisionStatus;
   visionNote: string;
   fps: number;
+  motionEnergy: number;
   hasApiKey: boolean;
   peopleCount: number;
 }
@@ -24,19 +27,25 @@ export function WatchForBar({
   onChangeWatchFor,
   isArmed,
   cameraStatus,
+  sourceMode,
   modelStatus,
   visionStatus,
   visionNote,
   fps,
+  motionEnergy,
   hasApiKey,
   peopleCount,
 }: WatchForBarProps) {
   const camBadge =
-    cameraStatus === 'ready'
-      ? { label: 'LIVE CAM', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' }
-      : cameraStatus === 'initializing'
-        ? { label: 'CAM INIT', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-300' }
-        : { label: 'DEMO / SIM', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-300' };
+    sourceMode === 'video-file'
+      ? { label: 'FILE VIDEO', cls: 'border-indigo-400/50 bg-indigo-500/20 text-indigo-200' }
+      : sourceMode === 'image-file'
+        ? { label: 'FILE PHOTO', cls: 'border-indigo-400/50 bg-indigo-500/20 text-indigo-200' }
+        : cameraStatus === 'ready'
+          ? { label: 'LIVE CAM', cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' }
+          : cameraStatus === 'initializing'
+            ? { label: 'CAM INIT', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-300' }
+            : { label: 'DEMO / SIM', cls: 'border-amber-500/40 bg-amber-500/15 text-amber-300' };
 
   const aiBadge =
     !hasApiKey
@@ -59,6 +68,8 @@ export function WatchForBar({
         : modelStatus === 'error'
           ? 'COCO ERR'
           : 'COCO IDLE';
+
+  const motionPct = Math.round(motionEnergy * 100);
 
   return (
     <header className="pointer-events-auto relative z-20 w-full px-3 pt-[max(0.6rem,env(safe-area-inset-top))]">
@@ -94,6 +105,17 @@ export function WatchForBar({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] text-slate-300">
+          {sourceMode !== 'image-file' && (
+            <span
+              className={`rounded-full border px-2 py-0.5 ${
+                motionPct >= 25
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                  : 'border-slate-700/80 bg-slate-900/80 text-slate-400'
+              }`}
+            >
+              MOV {motionPct}%
+            </span>
+          )}
           <span className="rounded-full border border-slate-700/80 bg-slate-900/80 px-2 py-0.5">
             {peopleCount} {peopleCount === 1 ? 'PERSON' : 'PEOPLE'}
           </span>

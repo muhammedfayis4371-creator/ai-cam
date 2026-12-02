@@ -22,6 +22,10 @@ const SOURCE_BADGE: Record<AlertRecord['source'], { label: string; cls: string }
     label: 'VELOCITY',
     cls: 'border-orange-500/40 bg-orange-500/15 text-orange-300',
   },
+  motion: {
+    label: 'MOTION LINES',
+    cls: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-300',
+  },
   simulation: {
     label: 'SIMULATION',
     cls: 'border-red-500/40 bg-red-500/15 text-red-300',

@@ -3,23 +3,32 @@ import type { FacingMode } from '../hooks/useCameraFeed';
 import {
   drawDetectionZoneOverlay,
   drawFallbackBackdrop,
+  drawMotionHighlightLines,
   drawPersonOverlay,
   drawSimulatedPersonSilhouette,
   drawTracksOnContext,
   mapNormBoxToCoverRect,
+  type MediaFitMode,
 } from '../services/overlayRenderer';
 import type {
   ActiveAlertState,
   CameraStatus,
   DetectionZone,
+  MediaSourceMode,
+  MotionAnalysis,
   TrackedPerson,
 } from '../types/security';
 
 interface CameraCanvasProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  imageRef: React.RefObject<HTMLImageElement | null>;
   cameraStatus: CameraStatus;
+  sourceMode: MediaSourceMode;
+  uploadedImageUrl: string | null;
+  onImageLoaded: () => void;
   facingMode: FacingMode;
   tracks: TrackedPerson[];
+  motion: MotionAnalysis;
   activeAlert: ActiveAlertState | null;
   detectionZone: DetectionZone;
   onUpdateZone: (zone: DetectionZone) => void;
@@ -27,9 +36,14 @@ interface CameraCanvasProps {
 
 export function CameraCanvas({
   videoRef,
+  imageRef,
   cameraStatus,
+  sourceMode,
+  uploadedImageUrl,
+  onImageLoaded,
   facingMode,
   tracks,
+  motion,
   activeAlert,
   detectionZone,
   onUpdateZone,
@@ -42,10 +56,10 @@ export function CameraCanvas({
     origZone: DetectionZone;
   } | null>(null);
 
-  const mirrored = facingMode === 'user';
-  const hasLiveVideo = cameraStatus === 'ready';
+  const mirrored = sourceMode === 'camera' && facingMode === 'user';
+  const hasLiveMedia = cameraStatus === 'ready';
+  const fitMode: MediaFitMode = sourceMode === 'camera' ? 'cover' : 'contain';
 
-  // Sync canvas dimensions to container viewport
   useEffect(() => {
     const container = containerRef.current;
     const canvas = canvasRef.current;
@@ -67,7 +81,6 @@ export function CameraCanvas({
     return () => observer.disconnect();
   }, []);
 
-  // Render live overlay loop (smooth pulse when alerted or fallback radar sweep)
   useEffect(() => {
     let rafId = 0;
 
@@ -83,18 +96,25 @@ export function CameraCanvas({
       ctx.clearRect(0, 0, w, h);
 
       const video = videoRef.current;
-      const srcW =
-        hasLiveVideo && video && video.videoWidth > 0 ? video.videoWidth : w;
-      const srcH =
-        hasLiveVideo && video && video.videoHeight > 0 ? video.videoHeight : h;
+      const img = imageRef.current;
 
-      if (!hasLiveVideo) {
+      let srcW = w;
+      let srcH = h;
+      if (sourceMode === 'image-file' && img && img.naturalWidth > 0) {
+        srcW = img.naturalWidth;
+        srcH = img.naturalHeight;
+      } else if (hasLiveMedia && video && video.videoWidth > 0) {
+        srcW = video.videoWidth;
+        srcH = video.videoHeight;
+      }
+
+      if (!hasLiveMedia) {
         const statusLabel =
           cameraStatus === 'initializing'
             ? 'INITIALIZING CAMERA SENSOR...'
             : cameraStatus === 'denied'
-              ? 'CAMERA DENIED • SIMULATION READY'
-              : 'NO CAMERA SENSOR • SIMULATION READY';
+              ? 'CAMERA DENIED • UPLOAD FILE OR SIMULATE'
+              : 'NO CAMERA • UPLOAD FILE OR SIMULATE';
         drawFallbackBackdrop(ctx, w, h, ts, statusLabel);
       }
 
@@ -106,7 +126,21 @@ export function CameraCanvas({
         activeAlert !== null,
       );
 
-      // Render normal tracked people (cyan boxes), highlighting any alerted match
+      // Draw real-time human motion highlighting lines
+      if (sourceMode !== 'image-file') {
+        drawMotionHighlightLines(
+          ctx,
+          motion,
+          srcW,
+          srcH,
+          w,
+          h,
+          mirrored,
+          fitMode,
+          activeAlert !== null,
+        );
+      }
+
       const mergedTracks: TrackedPerson[] = tracks.map((person) => {
         if (!activeAlert) return person;
         return {
@@ -123,11 +157,11 @@ export function CameraCanvas({
         srcH,
         w,
         h,
-        hasLiveVideo ? mirrored : false,
+        mirrored,
         ts,
+        fitMode,
       );
 
-      // If an alert is active and there is no live tracked person box (e.g. Simulate Match or Gemini box)
       if (activeAlert && mergedTracks.length === 0 && activeAlert.targetBox) {
         const rect = mapNormBoxToCoverRect(
           activeAlert.targetBox,
@@ -135,9 +169,10 @@ export function CameraCanvas({
           srcH,
           w,
           h,
-          hasLiveVideo ? mirrored : false,
+          mirrored,
+          fitMode,
         );
-        if (!hasLiveVideo && activeAlert.source === 'simulation') {
+        if (!hasLiveMedia && activeAlert.source === 'simulation') {
           drawSimulatedPersonSilhouette(ctx, rect);
         }
         drawPersonOverlay(ctx, rect, {
@@ -156,8 +191,12 @@ export function CameraCanvas({
     activeAlert,
     cameraStatus,
     detectionZone,
-    hasLiveVideo,
+    fitMode,
+    hasLiveMedia,
+    imageRef,
     mirrored,
+    motion,
+    sourceMode,
     tracks,
     videoRef,
   ]);
@@ -213,17 +252,30 @@ export function CameraCanvas({
         playsInline
         muted
         autoPlay
-        className={`h-full w-full object-cover transition-opacity duration-300 ${
-          hasLiveVideo ? 'opacity-100' : 'opacity-0'
+        className={`h-full w-full transition-opacity duration-300 ${
+          fitMode === 'contain' ? 'object-contain' : 'object-cover'
+        } ${
+          hasLiveMedia && sourceMode !== 'image-file'
+            ? 'opacity-100'
+            : 'opacity-0 pointer-events-none'
         } ${mirrored ? '-scale-x-100' : ''}`}
       />
+
+      {sourceMode === 'image-file' && uploadedImageUrl && (
+        <img
+          ref={imageRef}
+          src={uploadedImageUrl}
+          alt="Uploaded security footage frame"
+          onLoad={onImageLoaded}
+          className="absolute inset-0 h-full w-full object-contain"
+        />
+      )}
 
       <canvas
         ref={canvasRef}
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
 
-      {/* Draggable Detection Zone handle when enabled */}
       {detectionZone.enabled && (
         <div
           role="region"

@@ -26,6 +26,8 @@ import type {
   AlertRecord,
   AlertSource,
   AppSettings,
+  MediaSourceMode,
+  MotionAnalysis,
   NormBox,
   TrackedPerson,
   VisionStatus,
@@ -38,10 +40,23 @@ const ALERT_DISPLAY_MS = 4500;
 export function useSecurityMonitor(params: {
   settings: AppSettings;
   tracks: TrackedPerson[];
+  motion: MotionAnalysis;
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  imageRef: React.RefObject<HTMLImageElement | null>;
+  sourceMode: MediaSourceMode;
+  fileRevision: number;
   mirrored: boolean;
 }) {
-  const { settings, tracks, videoRef, mirrored } = params;
+  const {
+    settings,
+    tracks,
+    motion,
+    videoRef,
+    imageRef,
+    sourceMode,
+    fileRevision,
+    mirrored,
+  } = params;
 
   const [isArmed, setIsArmed] = useState(false);
   const [activeAlert, setActiveAlert] = useState<ActiveAlertState | null>(null);
@@ -57,11 +72,13 @@ export function useSecurityMonitor(params: {
   const isArmedRef = useRef(isArmed);
   const settingsRef = useRef(settings);
   const tracksRef = useRef(tracks);
+  const sourceModeRef = useRef(sourceMode);
   const mirroredRef = useRef(mirrored);
 
   isArmedRef.current = isArmed;
   settingsRef.current = settings;
   tracksRef.current = tracks;
+  sourceModeRef.current = sourceMode;
   mirroredRef.current = mirrored;
 
   // Hydrate saved alert history on mount
@@ -69,7 +86,6 @@ export function useSecurityMonitor(params: {
     void loadAlerts().then(setAlerts).catch(() => {});
   }, []);
 
-  // Auto-clear visual alert banner after ALERT_DISPLAY_MS
   const scheduleAlertClear = useCallback(() => {
     if (alertClearTimerRef.current !== null) {
       window.clearTimeout(alertClearTimerRef.current);
@@ -117,8 +133,13 @@ export function useSecurityMonitor(params: {
         speakAlertWarning(payload.actionLabel);
       }
 
+      const activeMediaEl =
+        sourceModeRef.current === 'image-file'
+          ? imageRef.current
+          : videoRef.current;
+
       const snapshotDataUrl = captureBurnedInSnapshot({
-        video: videoRef.current,
+        media: activeMediaEl,
         mirrored: mirroredRef.current,
         alert: nextActive,
         fallbackTargetBox: payload.targetBox,
@@ -137,18 +158,20 @@ export function useSecurityMonitor(params: {
       setAlerts((prev) => [record, ...prev].slice(0, 50));
       void saveAlert(record);
     },
-    [scheduleAlertClear, videoRef],
+    [imageRef, scheduleAlertClear, videoRef],
   );
 
-  // Evaluate local heuristics (loitering & velocity) whenever tracks update while Armed
+  // Evaluate local heuristics (loitering, velocity, and human motion lines) while Armed
   useEffect(() => {
-    if (!isArmed || tracks.length === 0) return;
+    if (!isArmed) return;
+    if (tracks.length === 0 && !motion.motionBox) return;
 
-    const trigger = evaluateHeuristics(tracks, {
+    const trigger = evaluateHeuristics(tracks, motion, {
       loiteringEnabled: settings.loiteringEnabled,
       loiteringSeconds: settings.loiteringSeconds,
       velocityEnabled: settings.velocityEnabled,
       sensitivity: settings.sensitivity,
+      zone: settings.detectionZone,
     });
 
     if (trigger) {
@@ -156,30 +179,118 @@ export function useSecurityMonitor(params: {
         actionLabel:
           trigger.kind === 'loitering'
             ? 'Suspicious Loitering'
-            : 'Sudden High-Velocity Motion',
+            : trigger.kind === 'motion'
+              ? 'Suspicious Human Movement'
+              : 'Sudden High-Velocity Motion',
         source: trigger.kind,
         confidence: trigger.confidence,
         reason: trigger.reason,
-        targetBox: trigger.person.normBox,
+        targetBox: trigger.box,
       });
     }
   }, [
     isArmed,
     tracks,
+    motion,
     settings.loiteringEnabled,
     settings.loiteringSeconds,
     settings.velocityEnabled,
     settings.sensitivity,
+    settings.detectionZone,
     triggerAlert,
   ]);
 
-  // Throttled 2-frame Gemini Vision check every 2.5s when Armed and >=1 person in zone
-  useEffect(() => {
-    if (!isArmed) {
-      setVisionStatus('standby');
-      setVisionNote('');
-      abortControllerRef.current?.abort();
+  // Analyze uploaded static image once when Armed or newly uploaded
+  const analyzeStaticImageNow = useCallback(async () => {
+    const img = imageRef.current;
+    const watchTarget = settingsRef.current.watchFor.trim();
+    if (!img || !img.complete || !img.naturalWidth) return;
+
+    if (!settingsRef.current.geminiApiKey.trim()) {
+      const firstPerson = tracksRef.current.find((t) => t.inZone);
+      if (firstPerson) {
+        triggerAlert({
+          actionLabel: watchTarget || 'Person Detected in Upload',
+          source: 'motion',
+          confidence: firstPerson.score,
+          reason: 'Person detected in uploaded image (add Gemini key for action matching)',
+          targetBox: firstPerson.normBox,
+          bypassCooldown: true,
+        });
+      }
+      return;
+    }
+
+    const frame = captureFrameFromSource(img);
+    if (!frame || !watchTarget) return;
+
+    visionBusyRef.current = true;
+    setVisionStatus('analyzing');
+    setVisionNote(`Analyzing uploaded photo for "${watchTarget}"...`);
+
+    try {
+      const result = await analyzeActionSequence({
+        apiKey: settingsRef.current.geminiApiKey,
+        watchFor: watchTarget,
+        frames: [frame],
+        sensitivity: settingsRef.current.sensitivity,
+      });
+
+      const minConfidence = Math.max(
+        0.35,
+        0.85 - (settingsRef.current.sensitivity / 100) * 0.45,
+      );
+
+      if (result.matched && result.confidence >= minConfidence) {
+        const parsedBox =
+          geminiBoxToNormBox(result.person_box) ??
+          tracksRef.current.find((t) => t.inZone)?.normBox ??
+          null;
+        triggerAlert({
+          actionLabel: watchTarget,
+          source: 'gemini',
+          confidence: result.confidence,
+          reason: result.reason,
+          targetBox: parsedBox,
+          bypassCooldown: true,
+        });
+        setVisionStatus('standby');
+        setVisionNote(`Matched: ${result.reason}`);
+      } else {
+        setVisionStatus('standby');
+        setVisionNote(`Photo clear (${Math.round(result.confidence * 100)}%)`);
+      }
+    } catch (err) {
+      if (err instanceof VisionApiError) {
+        setVisionStatus(
+          err.kind === 'auth'
+            ? 'auth-error'
+            : err.kind === 'rate-limit'
+              ? 'rate-limited'
+              : 'network-error',
+        );
+        setVisionNote(err.message);
+      }
+    } finally {
       visionBusyRef.current = false;
+    }
+  }, [imageRef, triggerAlert]);
+
+  useEffect(() => {
+    if (isArmed && sourceMode === 'image-file') {
+      void analyzeStaticImageNow();
+    }
+  }, [isArmed, sourceMode, fileRevision, analyzeStaticImageNow]);
+
+  // Throttled 2-frame Gemini Vision check every 2.5s for live camera or uploaded video
+  useEffect(() => {
+    if (!isArmed || sourceMode === 'image-file') {
+      if (!isArmed) {
+        setVisionStatus('standby');
+        setVisionNote('');
+        abortControllerRef.current?.abort();
+        visionBusyRef.current = false;
+      }
       return;
     }
 
@@ -293,7 +404,7 @@ export function useSecurityMonitor(params: {
       window.clearInterval(intervalId);
       abortControllerRef.current?.abort();
     };
-  }, [isArmed, settings.geminiApiKey, triggerAlert, videoRef]);
+  }, [isArmed, sourceMode, settings.geminiApiKey, triggerAlert, videoRef]);
 
   const toggleArm = useCallback(() => {
     void unlockAudio();
@@ -311,7 +422,8 @@ export function useSecurityMonitor(params: {
     void unlockAudio();
     const actionLabel =
       settingsRef.current.watchFor.trim() || 'handing over something';
-    const existingPerson = tracksRef.current.find((t) => t.inZone) ?? tracksRef.current[0];
+    const existingPerson =
+      tracksRef.current.find((t) => t.inZone) ?? tracksRef.current[0];
     const targetBox: NormBox = existingPerson?.normBox ?? {
       x: 0.25,
       y: 0.22,
@@ -366,6 +478,7 @@ export function useSecurityMonitor(params: {
     visionNote,
     toggleArm,
     triggerSimulatedMatch,
+    analyzeStaticImageNow,
     dismissActiveAlert,
     removeAlert,
     clearAlerts,

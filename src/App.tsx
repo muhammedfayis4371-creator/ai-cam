@@ -26,16 +26,28 @@ export function App() {
 
   const {
     videoRef,
+    imageRef,
     facingMode,
+    sourceMode,
     status: cameraStatus,
     errorMessage: cameraError,
+    uploadedFileName,
+    uploadedImageUrl,
+    fileRevision,
+    isVideoPaused,
     toggleFacingMode,
     retryCamera,
+    loadUploadedFile,
+    switchToLiveCamera,
+    toggleVideoPlayback,
   } = useCameraFeed();
 
-  const { modelStatus, tracks, fps } = useCocoSsd({
+  const { modelStatus, tracks, motion, fps, detectStaticImage } = useCocoSsd({
     videoRef,
+    imageRef,
     cameraStatus,
+    sourceMode,
+    fileRevision,
     sensitivity: settings.sensitivity,
     detectionZone: settings.detectionZone,
     enabled: true,
@@ -49,15 +61,28 @@ export function App() {
     visionNote,
     toggleArm,
     triggerSimulatedMatch,
+    analyzeStaticImageNow,
     dismissActiveAlert,
     removeAlert,
     clearAlerts,
   } = useSecurityMonitor({
     settings,
     tracks,
+    motion,
     videoRef,
-    mirrored: facingMode === 'user',
+    imageRef,
+    sourceMode,
+    fileRevision,
+    mirrored: sourceMode === 'camera' && facingMode === 'user',
   });
+
+  const handleImageLoaded = useCallback(() => {
+    void detectStaticImage().then(() => {
+      if (isArmed) {
+        void analyzeStaticImageNow();
+      }
+    });
+  }, [analyzeStaticImageNow, detectStaticImage, isArmed]);
 
   // Wake screen from stealth automatically if a real threat alert triggers
   useEffect(() => {
@@ -68,13 +93,18 @@ export function App() {
 
   return (
     <main className="relative flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-slate-950 select-none">
-      {/* Background Live Video + Canvas Overlay */}
+      {/* Background Live Video / Uploaded File + Canvas Overlay */}
       <div className="absolute inset-0 z-0">
         <CameraCanvas
           videoRef={videoRef}
+          imageRef={imageRef}
           cameraStatus={cameraStatus}
+          sourceMode={sourceMode}
+          uploadedImageUrl={uploadedImageUrl}
+          onImageLoaded={handleImageLoaded}
           facingMode={facingMode}
           tracks={tracks}
+          motion={motion}
           activeAlert={activeAlert}
           detectionZone={settings.detectionZone}
           onUpdateZone={(zone) =>
@@ -92,15 +122,17 @@ export function App() {
           }
           isArmed={isArmed}
           cameraStatus={cameraStatus}
+          sourceMode={sourceMode}
           modelStatus={modelStatus}
           visionStatus={visionStatus}
           visionNote={visionNote}
           fps={fps}
+          motionEnergy={motion.energy}
           hasApiKey={settings.geminiApiKey.trim().length > 0}
           peopleCount={tracks.length}
         />
 
-        {cameraError && (
+        {cameraError && sourceMode === 'camera' && (
           <div className="pointer-events-auto mx-3 mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/75 px-3 py-1.5 text-[11px] text-amber-200 backdrop-blur-md">
             <span className="truncate">{cameraError}</span>
             <button
@@ -117,11 +149,20 @@ export function App() {
         <AlertBanner alert={activeAlert} onDismiss={dismissActiveAlert} />
       </div>
 
-      {/* Bottom HUD: Arm / Simulate / Tactical Controls */}
+      {/* Bottom HUD: Arm / Upload File / Simulate / Tactical Controls */}
       <ControlDock
         isArmed={isArmed}
         onToggleArm={toggleArm}
         onSimulateMatch={triggerSimulatedMatch}
+        sourceMode={sourceMode}
+        uploadedFileName={uploadedFileName}
+        isVideoPaused={isVideoPaused}
+        onToggleVideoPlayback={toggleVideoPlayback}
+        onUploadFile={loadUploadedFile}
+        onSwitchToLiveCamera={switchToLiveCamera}
+        onAnalyzePhoto={() => {
+          void detectStaticImage().then(() => analyzeStaticImageNow());
+        }}
         facingMode={facingMode}
         onToggleCamera={toggleFacingMode}
         soundEnabled={settings.soundEnabled}

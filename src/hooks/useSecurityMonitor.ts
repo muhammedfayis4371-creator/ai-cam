@@ -161,9 +161,10 @@ export function useSecurityMonitor(params: {
     [imageRef, scheduleAlertClear, videoRef],
   );
 
-  // Evaluate local heuristics (loitering, velocity, and human motion lines) while Armed
+  // Evaluate optional extra movement rules ONLY if explicitly enabled (off by default)
   useEffect(() => {
     if (!isArmed) return;
+    if (!settings.loiteringEnabled && !settings.velocityEnabled) return;
     if (tracks.length === 0 && !motion.motionBox) return;
 
     const trigger = evaluateHeuristics(tracks, motion, {
@@ -207,17 +208,8 @@ export function useSecurityMonitor(params: {
     if (!img || !img.complete || !img.naturalWidth) return;
 
     if (!settingsRef.current.geminiApiKey.trim()) {
-      const firstPerson = tracksRef.current.find((t) => t.inZone);
-      if (firstPerson) {
-        triggerAlert({
-          actionLabel: watchTarget || 'Person Detected in Upload',
-          source: 'motion',
-          confidence: firstPerson.score,
-          reason: 'Person detected in uploaded image (add Gemini key for action matching)',
-          targetBox: firstPerson.normBox,
-          bypassCooldown: true,
-        });
-      }
+      setVisionStatus('heuristic-only');
+      setVisionNote('Add Gemini API key in SETUP to detect custom action');
       return;
     }
 
@@ -233,7 +225,6 @@ export function useSecurityMonitor(params: {
         apiKey: settingsRef.current.geminiApiKey,
         watchFor: watchTarget,
         frames: [frame],
-        sensitivity: settingsRef.current.sensitivity,
       });
 
       const minConfidence = Math.max(
@@ -241,7 +232,7 @@ export function useSecurityMonitor(params: {
         0.85 - (settingsRef.current.sensitivity / 100) * 0.45,
       );
 
-      if (result.matched && result.confidence >= minConfidence) {
+      if (result.detected && result.confidence >= minConfidence) {
         const parsedBox =
           geminiBoxToNormBox(result.person_box) ??
           tracksRef.current.find((t) => t.inZone)?.normBox ??
@@ -297,7 +288,7 @@ export function useSecurityMonitor(params: {
     const hasApiKey = settings.geminiApiKey.trim().length > 0;
     if (!hasApiKey) {
       setVisionStatus('heuristic-only');
-      setVisionNote('No API key — using local heuristics');
+      setVisionNote('Add Gemini key in SETUP to check custom action');
       return;
     }
 
@@ -349,7 +340,6 @@ export function useSecurityMonitor(params: {
             apiKey: settingsRef.current.geminiApiKey,
             watchFor: watchTarget,
             frames,
-            sensitivity: settingsRef.current.sensitivity,
             signal: controller.signal,
           });
 
@@ -360,7 +350,7 @@ export function useSecurityMonitor(params: {
             0.85 - (settingsRef.current.sensitivity / 100) * 0.45,
           );
 
-          if (result.matched && result.confidence >= minConfidence) {
+          if (result.detected && result.confidence >= minConfidence) {
             const parsedBox =
               geminiBoxToNormBox(result.person_box) ??
               tracksRef.current.find((t) => t.inZone)?.normBox ??

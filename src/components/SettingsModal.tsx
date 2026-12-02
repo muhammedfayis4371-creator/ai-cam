@@ -140,10 +140,10 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* Local Suspicious Movement Rules */}
+          {/* Optional Extra Movement Rules */}
           <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/70 p-3.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-              Local Suspicious Movement Rules
+              Optional Movement Rules (Off by Default)
             </h3>
 
             <label className="flex items-center justify-between gap-3">

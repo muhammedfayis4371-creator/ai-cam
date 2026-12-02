@@ -179,22 +179,17 @@ export function drawMotionHighlightLines(
       fitMode,
     );
 
-    const alpha = Math.min(0.95, 0.38 + seg.intensity * 0.62);
-    if (alerted || seg.intensity > 0.72) {
+    const alpha = Math.min(0.88, 0.28 + seg.intensity * 0.55);
+    if (alerted) {
       ctx.strokeStyle = `rgba(239, 68, 68, ${alpha.toFixed(2)})`;
       ctx.shadowColor = 'rgba(239, 68, 68, 0.85)';
       ctx.shadowBlur = 8;
       ctx.lineWidth = 2.4;
-    } else if (seg.intensity > 0.45) {
-      ctx.strokeStyle = `rgba(250, 204, 21, ${alpha.toFixed(2)})`;
-      ctx.shadowColor = 'rgba(250, 204, 21, 0.65)';
-      ctx.shadowBlur = 6;
-      ctx.lineWidth = 2;
     } else {
       ctx.strokeStyle = `rgba(34, 211, 238, ${alpha.toFixed(2)})`;
-      ctx.shadowColor = 'rgba(34, 211, 238, 0.55)';
-      ctx.shadowBlur = 5;
-      ctx.lineWidth = 1.6;
+      ctx.shadowColor = 'rgba(34, 211, 238, 0.45)';
+      ctx.shadowBlur = 4;
+      ctx.lineWidth = 1.5;
     }
 
     ctx.beginPath();
@@ -277,7 +272,6 @@ export function drawPersonOverlay(
     confidence?: number;
     inZone?: boolean;
     pulsePhase?: number;
-    localMotion?: number;
   },
 ): void {
   const {
@@ -286,7 +280,6 @@ export function drawPersonOverlay(
     confidence,
     inZone = true,
     pulsePhase = 0,
-    localMotion = 0,
   } = options;
   const { x, y, width, height } = rect;
 
@@ -328,30 +321,20 @@ export function drawPersonOverlay(
     ctx.textBaseline = 'middle';
     ctx.fillText(tagText, tagX + padX, tagY + tagH / 2, tagW - padX * 2);
   } else {
-    const movingHighlight = localMotion > 0.25;
-    const stroke = !inZone
-      ? 'rgba(148, 163, 184, 0.45)'
-      : movingHighlight
-        ? 'rgba(250, 204, 21, 0.95)'
-        : 'rgba(34, 211, 238, 0.9)';
+    const stroke = inZone
+      ? 'rgba(34, 211, 238, 0.9)'
+      : 'rgba(148, 163, 184, 0.45)';
     ctx.strokeStyle = stroke;
-    ctx.lineWidth = movingHighlight ? 2.2 : 1.75;
+    ctx.lineWidth = 1.75;
     ctx.strokeRect(x, y, width, height);
 
     if (inZone) {
-      drawCornerBrackets(
-        ctx,
-        rect,
-        movingHighlight ? '#fde047' : '#67e8f9',
-        2.5,
-        12,
-      );
+      drawCornerBrackets(ctx, rect, '#67e8f9', 2.5, 12);
     }
 
     const pct =
       typeof confidence === 'number' ? ` ${Math.round(confidence * 100)}%` : '';
-    const motionTag = movingHighlight ? ' • MOVING' : '';
-    const pillText = `${label}${pct}${motionTag}`;
+    const pillText = `${label}${pct}`;
     ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
     const textMetrics = ctx.measureText(pillText);
     const padX = 7;
@@ -361,9 +344,7 @@ export function drawPersonOverlay(
     const tagY = Math.max(4, y - tagH - 4);
 
     ctx.fillStyle = inZone
-      ? movingHighlight
-        ? 'rgba(113, 63, 18, 0.88)'
-        : 'rgba(8, 51, 68, 0.86)'
+      ? 'rgba(8, 51, 68, 0.86)'
       : 'rgba(15, 23, 42, 0.72)';
     ctx.beginPath();
     ctx.roundRect(tagX, tagY, tagW, tagH, 4);
@@ -373,11 +354,7 @@ export function drawPersonOverlay(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.fillStyle = inZone
-      ? movingHighlight
-        ? '#fef08a'
-        : '#a5f3fc'
-      : '#94a3b8';
+    ctx.fillStyle = inZone ? '#a5f3fc' : '#94a3b8';
     ctx.textBaseline = 'middle';
     ctx.fillText(pillText, tagX + padX, tagY + tagH / 2);
   }
@@ -570,7 +547,6 @@ export function drawTracksOnContext(
       confidence: person.score,
       inZone: person.inZone,
       pulsePhase,
-      localMotion: person.localMotion,
     });
   }
 }

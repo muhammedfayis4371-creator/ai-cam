@@ -72,10 +72,10 @@ export interface AlertRecord {
 }
 
 export interface GeminiActionResult {
-  matched: boolean;
+  detected: boolean;
   confidence: number;
   reason: string;
-  person_box: [number, number, number, number] | null;
+  person_box?: [number, number, number, number] | null;
 }
 
 export interface AppSettings {

@@ -71,20 +71,22 @@ function parseStrictResult(text: string): GeminiActionResult {
     .replace(/```$/i, '')
     .trim();
 
-  const parsed = JSON.parse(cleaned) as Partial<GeminiActionResult>;
-  const matched = Boolean(parsed.matched);
+  const parsed = JSON.parse(cleaned) as Partial<GeminiActionResult> & {
+    matched?: boolean;
+  };
+  const detected = Boolean(parsed.detected ?? parsed.matched);
   const confidence =
     typeof parsed.confidence === 'number' && !Number.isNaN(parsed.confidence)
       ? Math.max(0, Math.min(1, parsed.confidence))
-      : matched
-        ? 0.8
+      : detected
+        ? 0.85
         : 0.1;
   const reason =
     typeof parsed.reason === 'string' && parsed.reason.trim().length > 0
       ? parsed.reason.trim()
-      : matched
-        ? 'Action matched in frame sequence'
-        : 'No matching action observed';
+      : detected
+        ? 'Target action clearly visible across frames'
+        : 'Target action not observed';
 
   let personBox: [number, number, number, number] | null = null;
   if (Array.isArray(parsed.person_box) && parsed.person_box.length === 4) {
@@ -95,7 +97,7 @@ function parseStrictResult(text: string): GeminiActionResult {
   }
 
   return {
-    matched,
+    detected,
     confidence,
     reason,
     person_box: personBox,
@@ -106,10 +108,9 @@ export async function analyzeActionSequence(params: {
   apiKey: string;
   watchFor: string;
   frames: CapturedFrame[];
-  sensitivity: number;
   signal?: AbortSignal;
 }): Promise<GeminiActionResult> {
-  const { apiKey, watchFor, frames, sensitivity, signal } = params;
+  const { apiKey, watchFor, frames, signal } = params;
   const trimmedKey = apiKey.trim();
   if (!trimmedKey) {
     throw new VisionApiError('auth', 'Missing Gemini API key');
@@ -118,23 +119,23 @@ export async function analyzeActionSequence(params: {
     throw new VisionApiError('network', 'No frames captured');
   }
 
-  const thresholdHint =
-    sensitivity >= 75
-      ? 'Be responsive to subtle signs of the action.'
-      : sensitivity <= 35
-        ? 'Only mark matched=true if the action is unmistakable.'
-        : 'Use balanced security judgement.';
-
   const prompt = [
-    `You are a real-time security camera AI analyzing ${frames.length} sequential frames captured 500ms apart (chronological order).`,
-    `Target action to detect: "${watchFor}".`,
-    thresholdHint,
-    'Return ONLY strict JSON matching this exact schema:',
-    '{ "matched": boolean, "confidence": number, "reason": string, "person_box": [ymin, xmin, ymax, xmax] | null }',
+    'You are a strict security camera event detector.',
+    'You will be given a chronological sequence of frames from a camera.',
+    '',
+    `Target action to detect: "${watchFor}"`,
+    '',
     'Rules:',
-    '- confidence is a float between 0 and 1.',
-    '- person_box uses normalized 0..1000 coordinates [ymin, xmin, ymax, xmax] around the primary person performing the action (or null if matched is false).',
-    '- Keep reason concise (under 14 words).',
+    '1. Return "detected": true ONLY if the target action is clearly visible across the frames.',
+    '2. Ignore all other movements, normal walking, or unrelated gestures.',
+    '3. If the action is ambiguous or only partially visible, return false.',
+    '',
+    'Respond ONLY in valid JSON:',
+    '{',
+    '  "detected": boolean,',
+    '  "confidence": float (0.0 to 1.0),',
+    '  "reason": "brief 1-sentence explanation"',
+    '}',
   ].join('\n');
 
   const parts: Array<

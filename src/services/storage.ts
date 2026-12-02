@@ -1,6 +1,7 @@
 import type { AlertRecord, AppSettings } from '../types/security';
 
-const SETTINGS_KEY = 'sentinel_ai_cam_settings_v1';
+const LEGACY_SETTINGS_KEY = 'sentinel_ai_cam_settings_v1';
+const SETTINGS_KEY = 'sentinel_ai_cam_settings_v2';
 const FALLBACK_ALERTS_KEY = 'sentinel_ai_cam_alerts_fallback_v1';
 const DB_NAME = 'sentinel_ai_cam_db';
 const DB_VERSION = 1;
@@ -14,9 +15,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   voiceEnabled: true,
   sensitivity: 65,
   cooldownSeconds: 5,
-  loiteringEnabled: true,
+  loiteringEnabled: false,
   loiteringSeconds: 8,
-  velocityEnabled: true,
+  velocityEnabled: false,
   detectionZone: {
     enabled: false,
     x: 0.15,
@@ -28,17 +29,38 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export function loadSettings(): AppSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    return {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
-      detectionZone: {
-        ...DEFAULT_SETTINGS.detectionZone,
-        ...(parsed.detectionZone ?? {}),
-      },
-    };
+    const rawV2 = localStorage.getItem(SETTINGS_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<AppSettings>;
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        detectionZone: {
+          ...DEFAULT_SETTINGS.detectionZone,
+          ...(parsed.detectionZone ?? {}),
+        },
+      };
+    }
+
+    // Migrate API key & preferences from v1 while keeping noisy movement rules off by default
+    const rawV1 = localStorage.getItem(LEGACY_SETTINGS_KEY);
+    if (rawV1) {
+      const parsed = JSON.parse(rawV1) as Partial<AppSettings>;
+      const migrated: AppSettings = {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        loiteringEnabled: false,
+        velocityEnabled: false,
+        detectionZone: {
+          ...DEFAULT_SETTINGS.detectionZone,
+          ...(parsed.detectionZone ?? {}),
+        },
+      };
+      saveSettings(migrated);
+      return migrated;
+    }
+
+    return DEFAULT_SETTINGS;
   } catch {
     return DEFAULT_SETTINGS;
   }

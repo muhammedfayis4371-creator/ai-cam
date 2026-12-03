@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Eye, EyeOff, KeyRound, RotateCcw, Sliders, X } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, KeyRound, RotateCcw, Sliders, X } from 'lucide-react';
+import { testGeminiConnection } from '../services/geminiVision';
 import type { AppSettings } from '../types/security';
 
 interface SettingsModalProps {
@@ -16,8 +17,20 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [showKey, setShowKey] = useState(false);
+  const [testState, setTestState] = useState<{
+    busy: boolean;
+    ok?: boolean;
+    message?: string;
+  }>({ busy: false });
 
   if (!open) return null;
+
+  const handleTestKey = () => {
+    setTestState({ busy: true });
+    void testGeminiConnection(settings.geminiApiKey).then((res) => {
+      setTestState({ busy: false, ok: res.ok, message: res.message });
+    });
+  };
 
   return (
     <div
@@ -84,11 +97,32 @@ export function SettingsModal({
                 )}
               </button>
             </div>
-            <p className="text-[11px] leading-relaxed text-slate-400">
-              Used directly from your device to call{' '}
-              <code className="text-cyan-300">gemini-2.5-flash</code> every 2.5s
-              when a person is tracked. Leave blank for offline local heuristics.
-            </p>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                Calls <code className="text-cyan-300">gemini-2.5-flash</code> directly
+                every 2.5s when Armed.
+              </p>
+              <button
+                type="button"
+                disabled={testState.busy}
+                onClick={handleTestKey}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {testState.busy ? 'Testing...' : 'Test Key'}
+              </button>
+            </div>
+            {testState.message && (
+              <p
+                className={`rounded-lg px-2.5 py-1 font-mono text-[11px] ${
+                  testState.ok
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-red-500/15 text-red-300'
+                }`}
+              >
+                {testState.message}
+              </p>
+            )}
           </section>
 
           {/* Sensitivity & Cooldown */}

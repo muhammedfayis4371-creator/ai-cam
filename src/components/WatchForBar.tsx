@@ -185,6 +185,15 @@ export function WatchForBar({
           })}
         </div>
       </div>
+
+      {(visionStatus === 'auth-error' ||
+        visionStatus === 'rate-limited' ||
+        visionStatus === 'network-error') &&
+        visionNote && (
+          <div className="mt-1.5 rounded-xl border border-red-500/40 bg-red-950/80 px-3 py-1.5 font-mono text-[11px] text-red-200 backdrop-blur-md">
+            {visionNote}
+          </div>
+        )}
     </header>
   );
 }

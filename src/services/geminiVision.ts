@@ -21,7 +21,7 @@ export class VisionApiError extends Error {
 }
 
 /**
- * Captures a scaled JPEG frame from an active <video> or <canvas> source.
+ * Captures a scaled JPEG frame from an active <video>, <img>, or <canvas> source.
  */
 export function captureFrameFromSource(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
@@ -53,7 +53,7 @@ export function captureFrameFromSource(
   if (!ctx) return null;
 
   ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
-  const dataUrl = offscreen.toDataURL('image/jpeg', 0.72);
+  const dataUrl = offscreen.toDataURL('image/jpeg', 0.75);
   const base64Data = dataUrl.split(',')[1];
   if (!base64Data) return null;
 
@@ -71,7 +71,10 @@ function parseStrictResult(text: string): GeminiActionResult {
     .replace(/```$/i, '')
     .trim();
 
-  const parsed = JSON.parse(cleaned) as Partial<GeminiActionResult> & {
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  const jsonText = jsonMatch ? jsonMatch[0] : cleaned;
+
+  const parsed = JSON.parse(jsonText) as Partial<GeminiActionResult> & {
     matched?: boolean;
   };
   const detected = Boolean(parsed.detected ?? parsed.matched);
@@ -102,6 +105,47 @@ function parseStrictResult(text: string): GeminiActionResult {
     reason,
     person_box: personBox,
   };
+}
+
+async function readApiErrorMessage(response: Response): Promise<string> {
+  try {
+    const data = (await response.json()) as {
+      error?: { message?: string; status?: string };
+    };
+    if (data?.error?.message) {
+      return data.error.message;
+    }
+  } catch {
+    // Ignore non-JSON error body
+  }
+  return `HTTP ${response.status}`;
+}
+
+async function postGeminiRequest(
+  apiKey: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<Response> {
+  try {
+    return await fetch(
+      `${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      },
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    const hint =
+      typeof navigator !== 'undefined' && !navigator.onLine
+        ? 'Device is offline'
+        : 'Network/CORS blocked request to generativelanguage.googleapis.com';
+    throw new VisionApiError('network', hint);
+  }
 }
 
 export async function analyzeActionSequence(params: {
@@ -153,54 +197,104 @@ export async function analyzeActionSequence(params: {
     });
   });
 
-  let response: Response;
-  try {
-    response = await fetch(
-      `${GEMINI_ENDPOINT}?key=${encodeURIComponent(trimmedKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+  // Disable thinking tokens on gemini-2.5-flash so output budget goes strictly to fast JSON
+  let response = await postGeminiRequest(
+    trimmedKey,
+    {
+      contents: [{ parts }],
+      generationConfig: {
+        temperature: 0.1,
+        maxOutputTokens: 512,
+        responseMimeType: 'application/json',
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+    },
+    signal,
+  );
+
+  // Fallback without thinkingConfig if a gateway/endpoint rejects the field
+  if (response.status === 400) {
+    const firstMsg = await readApiErrorMessage(response);
+    if (firstMsg.toLowerCase().includes('thinking')) {
+      response = await postGeminiRequest(
+        trimmedKey,
+        {
           contents: [{ parts }],
           generationConfig: {
             temperature: 0.1,
-            maxOutputTokens: 256,
+            maxOutputTokens: 1024,
             responseMimeType: 'application/json',
           },
-        }),
+        },
         signal,
-      },
-    );
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
+      );
+    } else {
+      throw new VisionApiError('auth', `Gemini 400: ${firstMsg}`);
     }
-    throw new VisionApiError('network', 'Network error reaching Gemini API');
   }
 
   if (response.status === 400 || response.status === 401 || response.status === 403) {
-    throw new VisionApiError('auth', `Gemini API auth rejected (${response.status})`);
+    const msg = await readApiErrorMessage(response);
+    throw new VisionApiError('auth', `API auth error (${response.status}): ${msg}`);
   }
   if (response.status === 429) {
-    throw new VisionApiError('rate-limit', 'Gemini API rate limit reached');
+    throw new VisionApiError('rate-limit', 'Gemini API rate limit (429)');
   }
   if (!response.ok) {
-    throw new VisionApiError('network', `Gemini API HTTP ${response.status}`);
+    const msg = await readApiErrorMessage(response);
+    throw new VisionApiError('network', `Gemini ${response.status}: ${msg}`);
   }
 
   const payload = (await response.json()) as {
     candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
+      finishReason?: string;
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     }>;
   };
-  const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+
+  const partsList = payload.candidates?.[0]?.content?.parts ?? [];
+  const rawText =
+    partsList.find((p) => !p.thought && typeof p.text === 'string')?.text ??
+    partsList.map((p) => p.text ?? '').join('\n').trim();
+
   if (!rawText) {
-    throw new VisionApiError('parse', 'Empty response from Gemini');
+    const reason = payload.candidates?.[0]?.finishReason ?? 'EMPTY';
+    throw new VisionApiError('parse', `Empty Gemini response (${reason})`);
   }
 
   try {
     return parseStrictResult(rawText);
   } catch {
-    throw new VisionApiError('parse', 'Invalid JSON returned by Gemini');
+    throw new VisionApiError('parse', 'Malformed JSON from Gemini');
+  }
+}
+
+export async function testGeminiConnection(
+  apiKey: string,
+): Promise<{ ok: boolean; message: string }> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    return { ok: false, message: 'Enter an API key first' };
+  }
+
+  try {
+    const res = await postGeminiRequest(trimmedKey, {
+      contents: [{ parts: [{ text: 'Reply with {"ok":true}' }] }],
+      generationConfig: {
+        maxOutputTokens: 64,
+        responseMimeType: 'application/json',
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+    });
+    if (!res.ok) {
+      const msg = await readApiErrorMessage(res);
+      return { ok: false, message: `Error ${res.status}: ${msg}` };
+    }
+    return { ok: true, message: 'Connected to gemini-2.5-flash' };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Connection failed',
+    };
   }
 }

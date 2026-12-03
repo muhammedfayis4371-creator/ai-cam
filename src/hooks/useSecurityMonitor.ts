@@ -72,12 +72,14 @@ export function useSecurityMonitor(params: {
   const isArmedRef = useRef(isArmed);
   const settingsRef = useRef(settings);
   const tracksRef = useRef(tracks);
+  const motionEnergyRef = useRef(motion.energy);
   const sourceModeRef = useRef(sourceMode);
   const mirroredRef = useRef(mirrored);
 
   isArmedRef.current = isArmed;
   settingsRef.current = settings;
   tracksRef.current = tracks;
+  motionEnergyRef.current = motion.energy;
   sourceModeRef.current = sourceMode;
   mirroredRef.current = mirrored;
 
@@ -299,7 +301,11 @@ export function useSecurityMonitor(params: {
       if (!isArmedRef.current || visionBusyRef.current) return;
 
       const inZonePeople = tracksRef.current.filter((t) => t.inZone);
-      if (inZonePeople.length === 0) return;
+      const hasActivity =
+        inZonePeople.length > 0 ||
+        sourceModeRef.current === 'video-file' ||
+        motionEnergyRef.current >= 0.06;
+      if (!hasActivity) return;
 
       const now = Date.now();
       if (now - lastVisionRunAtRef.current < VISION_CADENCE_MS) return;
@@ -374,14 +380,14 @@ export function useSecurityMonitor(params: {
           if (err instanceof VisionApiError) {
             if (err.kind === 'auth') {
               setVisionStatus('auth-error');
-              setVisionNote('Invalid Gemini key — heuristic fallback active');
+              setVisionNote(err.message);
             } else if (err.kind === 'rate-limit') {
               setVisionStatus('rate-limited');
-              setVisionNote('Rate limited — slowing Vision checks');
+              setVisionNote('Rate limited — waiting 6s before retry');
               lastVisionRunAtRef.current = Date.now() + 6000;
             } else {
               setVisionStatus('network-error');
-              setVisionNote('Vision network issue — local heuristics active');
+              setVisionNote(err.message);
             }
           }
         } finally {
